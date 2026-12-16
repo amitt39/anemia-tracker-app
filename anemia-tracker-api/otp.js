@@ -11,6 +11,78 @@ function canReturnDevelopmentOtp() {
   );
 }
 
+function getDemoParentOtpConfig(env = process.env) {
+  const enabledValue = typeof env.DEMO_PARENT_OTP_ENABLED === "string"
+    ? env.DEMO_PARENT_OTP_ENABLED.trim().toLowerCase()
+    : "";
+
+  if (enabledValue === "" || enabledValue === "false") {
+    return {
+      enabled: false,
+      otp: "",
+      phoneNumbers: new Set(),
+    };
+  }
+
+  if (enabledValue !== "true") {
+    throw new Error(
+      "DEMO_PARENT_OTP_ENABLED must be either true or false.",
+    );
+  }
+
+  const otp = typeof env.DEMO_PARENT_OTP === "string"
+    ? env.DEMO_PARENT_OTP.trim()
+    : "";
+  if (!/^\d{6}$/.test(otp)) {
+    throw new Error(
+      "DEMO_PARENT_OTP must be exactly six digits when demo parent OTP is enabled.",
+    );
+  }
+
+  const rawPhoneNumbers = typeof env.DEMO_PARENT_PHONE_NUMBERS === "string"
+    ? env.DEMO_PARENT_PHONE_NUMBERS.trim()
+    : "";
+  if (!rawPhoneNumbers) {
+    throw new Error(
+      "DEMO_PARENT_PHONE_NUMBERS is required when demo parent OTP is enabled.",
+    );
+  }
+
+  const phoneNumbers = new Set();
+  const configuredPhoneNumbers = rawPhoneNumbers.split(",");
+  for (let index = 0; index < configuredPhoneNumbers.length; index += 1) {
+    const configuredPhoneNumber = configuredPhoneNumbers[index].trim();
+    const validation = validateIndianMobileNumber(configuredPhoneNumber);
+
+    if (
+      !validation.valid ||
+      validation.normalized !== configuredPhoneNumber
+    ) {
+      throw new Error(
+        `DEMO_PARENT_PHONE_NUMBERS entry ${index + 1} must be a unique normalized Indian phone number in +91XXXXXXXXXX format.`,
+      );
+    }
+
+    if (phoneNumbers.has(configuredPhoneNumber)) {
+      throw new Error(
+        `DEMO_PARENT_PHONE_NUMBERS entry ${index + 1} is duplicated.`,
+      );
+    }
+
+    phoneNumbers.add(configuredPhoneNumber);
+  }
+
+  return {
+    enabled: true,
+    otp,
+    phoneNumbers,
+  };
+}
+
+function validateDemoParentOtpConfiguration(env = process.env) {
+  return getDemoParentOtpConfig(env);
+}
+
 function normalizePhoneNumber(phoneNumber) {
   const result = validateIndianMobileNumber(phoneNumber);
   return result.normalized || (typeof phoneNumber === "string" ? phoneNumber.trim() : "");
@@ -192,6 +264,7 @@ module.exports = {
   canReturnDevelopmentOtp,
   createOtpRequestSuccessResponse,
   getOtpCooldownState,
+  getDemoParentOtpConfig,
   getOtpSmsProvider,
   isMockOtpSmsProviderEnabled,
   isTwilioOtpSmsProviderConfigured,
@@ -204,4 +277,5 @@ module.exports = {
   pruneExpiredOtpCooldowns,
   recordOtpRequestCooldown,
   sendOtpSms,
+  validateDemoParentOtpConfiguration,
 };

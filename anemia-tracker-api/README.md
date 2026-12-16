@@ -13,7 +13,7 @@ Production recovery fails closed when either value is missing or email delivery 
 
 ## Parent OTP delivery
 
-Parent sign-in requires a real SMS provider in production. The API supports Twilio's REST API without an additional npm dependency:
+Parent sign-in uses Twilio in production for normal accounts. The API supports Twilio's REST API without an additional npm dependency:
 
 ```text
 OTP_SMS_PROVIDER=twilio
@@ -23,6 +23,16 @@ TWILIO_FROM_NUMBER=+15551234567
 ```
 
 The mock provider and development OTP response are disabled in production. Twilio trial accounts may only send to verified recipient numbers and are not a permanent free production SMS solution.
+
+For explicitly authorized synthetic demo parents, a fixed backend-verified OTP can be enabled without an SMS provider:
+
+```text
+DEMO_PARENT_OTP_ENABLED=true
+DEMO_PARENT_OTP=246810
+DEMO_PARENT_PHONE_NUMBERS=+919100000001,+919100000002
+```
+
+`DEMO_PARENT_OTP_ENABLED` defaults to false. Every entry in `DEMO_PARENT_PHONE_NUMBERS` must be an exact normalized Indian number in `+91XXXXXXXXXX` format. The fixed OTP is never returned by the API or sent to the client. Only the exact allowlisted numbers can use demo authentication; all other parent numbers continue through the normal provider path.
 
 ## Demo data
 
@@ -60,7 +70,10 @@ The repository includes a `render.yaml` blueprint for the Node API. Create a hos
 - `DATABASE_URL` — hosted PostgreSQL connection string
 - `JWT_SECRET` — long random signing secret
 - `CORS_ORIGINS` — comma-separated HTTPS web origins, if the web app is deployed
+- `DEMO_PARENT_OTP_ENABLED=true`, `DEMO_PARENT_OTP`, and `DEMO_PARENT_PHONE_NUMBERS` for explicitly allowlisted synthetic parent accounts
 - `OTP_SMS_PROVIDER=twilio` and the three `TWILIO_*` variables for parent OTP
 - `RESEND_API_KEY` and `RESEND_FROM_EMAIL` for school password recovery
+
+When using demo OTPs instead of SMS, leave `OTP_SMS_PROVIDER` and the `TWILIO_*` variables unset. Keep `ALLOW_DEV_OTP` unset or false in deployed environments.
 
 Apply `anemia_tracker_schema.sql` to the empty hosted database, then apply every file in `migrations/` in filename order. After that, run the demo seed once with `SEED_DEMO_DATA_CONFIRM=REMOTE` if demo accounts are wanted in the hosted database.

@@ -16,6 +16,12 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
+      - key: DEMO_PARENT_OTP_ENABLED
+        sync: false
+      - key: DEMO_PARENT_OTP
+        sync: false
+      - key: DEMO_PARENT_PHONE_NUMBERS
+        sync: false
       - key: OTP_SMS_PROVIDER
         sync: false
       - key: TWILIO_ACCOUNT_SID
