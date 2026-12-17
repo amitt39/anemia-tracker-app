@@ -69,13 +69,13 @@ function configureDemo(phoneNumber = "+919876543210", otp = "246810") {
 
 function stubActiveParent(parentId = 123) {
   pool.query = async (sql) => {
-    if (sql.includes("WHERE phone_number = $1 AND status = 'active'")) {
+    if (sql.includes("SELECT parent_id FROM parents WHERE") && sql.includes("status = 'active'")) {
       return {
         rows: [{ parent_id: parentId }],
       };
     }
 
-    if (sql.includes("WHERE parent_id = $1 AND phone_number = $2 AND status = 'active'")) {
+    if (sql.includes("UPDATE parents SET") && sql.includes("status = 'active'")) {
       return {
         rows: [{ parent_id: parentId }],
       };
@@ -87,7 +87,7 @@ function stubActiveParent(parentId = 123) {
 
 function stubInactiveParent() {
   pool.query = async (sql) => {
-    if (sql.includes("WHERE phone_number = $1 AND status = 'active'")) {
+    if (sql.includes("SELECT parent_id FROM parents WHERE") && sql.includes("status = 'active'")) {
       return { rows: [] };
     }
 

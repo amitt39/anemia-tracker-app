@@ -1,5 +1,6 @@
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const MOCK_OTP_DELIVERY_HISTORY_LIMIT = 20;
+const MISSING_CONTACT_PLACEHOLDER_PATTERN = /^\+91-00000-\d{5}$/;
 
 const parentOtpResendStore = new Map();
 const mockOtpDeliveries = [];
@@ -86,6 +87,13 @@ function validateDemoParentOtpConfiguration(env = process.env) {
 function normalizePhoneNumber(phoneNumber) {
   const result = validateIndianMobileNumber(phoneNumber);
   return result.normalized || (typeof phoneNumber === "string" ? phoneNumber.trim() : "");
+}
+
+function isMissingContactPlaceholder(phoneNumber) {
+  return (
+    typeof phoneNumber === "string" &&
+    MISSING_CONTACT_PLACEHOLDER_PATTERN.test(phoneNumber.trim())
+  );
 }
 
 function isValidPhoneNumber(phoneNumber) {
@@ -267,6 +275,7 @@ module.exports = {
   getDemoParentOtpConfig,
   getOtpSmsProvider,
   isMockOtpSmsProviderEnabled,
+  isMissingContactPlaceholder,
   isTwilioOtpSmsProviderConfigured,
   isOtpSmsDeliveryConfigured,
   mockOtpDeliveries,

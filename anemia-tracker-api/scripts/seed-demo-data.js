@@ -123,6 +123,22 @@ async function upsertClassroom(client, schoolId, teacherId, definition) {
 }
 
 async function upsertParent(client, phoneNumber) {
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended(regexp_replace($1::text, '[^0-9+]', '', 'g'), 0))",
+    [phoneNumber],
+  );
+  const existing = await client.query(
+    "SELECT parent_id FROM parents WHERE regexp_replace(phone_number, '[^0-9+]', '', 'g') = regexp_replace($1::text, '[^0-9+]', '', 'g') FOR UPDATE",
+    [phoneNumber],
+  );
+  if (existing.rows.length > 0) {
+    const updated = await client.query(
+      "UPDATE parents SET phone_number = $1, phone_verified_at = COALESCE(phone_verified_at, now()), status = 'active' WHERE parent_id = $2 RETURNING parent_id",
+      [phoneNumber, existing.rows[0].parent_id],
+    );
+    return updated.rows[0].parent_id;
+  }
+
   const result = await client.query(
     `INSERT INTO parents (phone_number, phone_verified_at, status)
      VALUES ($1, now(), 'active')

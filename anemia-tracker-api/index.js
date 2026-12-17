@@ -38,6 +38,37 @@ function phoneValidationMessage(phoneNumber) {
   return "Enter a valid Indian mobile number.";
 }
 
+const CANONICAL_PARENT_PHONE_SQL =
+  "regexp_replace(phone_number, '[^0-9+]', '', 'g')";
+const PARENT_COLUMNS =
+  "parent_id, phone_number, phone_verified_at, status, created_at";
+
+async function lockParentPhone(client, phoneNumber) {
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+    [phoneNumber],
+  );
+}
+
+async function findParentByCanonicalPhone(client, phoneNumber, forUpdate = false) {
+  return client.query(
+    `SELECT ${PARENT_COLUMNS} FROM parents WHERE ${CANONICAL_PARENT_PHONE_SQL} = $1${forUpdate ? " FOR UPDATE" : ""}`,
+    [phoneNumber],
+  );
+}
+
+async function getOrCreateParentByPhone(client, phoneNumber) {
+  await lockParentPhone(client, phoneNumber);
+  const existing = await findParentByCanonicalPhone(client, phoneNumber, true);
+  if (existing.rows.length > 0) return existing.rows[0];
+
+  const created = await client.query(
+    `INSERT INTO parents (phone_number) VALUES ($1) RETURNING ${PARENT_COLUMNS}`,
+    [phoneNumber],
+  );
+  return created.rows[0];
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const parentOtpStore = new Map();
@@ -1946,11 +1977,7 @@ app.post(
       let parent = null;
       if (hasParentDetails) {
         const normalizedPhone = normalizePhoneNumber(parent_phone);
-        const parentResult = await client.query(
-          "INSERT INTO parents (phone_number) VALUES ($1) ON CONFLICT (phone_number) DO UPDATE SET phone_number = EXCLUDED.phone_number RETURNING parent_id, phone_number, phone_verified_at, status, created_at",
-          [normalizedPhone],
-        );
-        parent = parentResult.rows[0];
+        parent = await getOrCreateParentByPhone(client, normalizedPhone);
         await client.query(
           "INSERT INTO school_parents (school_id, parent_id, status, accepted_at) VALUES ($1, $2, 'active', now()) ON CONFLICT (school_id, parent_id) DO UPDATE SET status = 'active', accepted_at = COALESCE(school_parents.accepted_at, now())",
           [req.school_id, parent.parent_id],
@@ -2269,7 +2296,7 @@ app.post(
     try {
       // Find active parent
       const result = await pool.query(
-        "SELECT parent_id FROM parents WHERE phone_number = $1 AND status = 'active'",
+        `SELECT parent_id FROM parents WHERE ${CANONICAL_PARENT_PHONE_SQL} = $1 AND status = 'active'`,
         [phoneNumber],
       );
 
@@ -2368,7 +2395,7 @@ app.post(
     try {
       // Verify active parent
       const result = await pool.query(
-        "UPDATE parents SET phone_verified_at = COALESCE(phone_verified_at, now()) WHERE parent_id = $1 AND phone_number = $2 AND status = 'active' RETURNING parent_id",
+        `UPDATE parents SET phone_verified_at = COALESCE(phone_verified_at, now()) WHERE parent_id = $1 AND ${CANONICAL_PARENT_PHONE_SQL} = $2 AND status = 'active' RETURNING parent_id`,
         [otpState.parent_id, phoneNumber],
       );
 
@@ -2516,23 +2543,23 @@ app.post(
       return res
         .status(400)
         .json({ message: phoneValidationMessage(phoneNumber) });
+    const client = await pool.connect();
     try {
-      await pool.query("BEGIN");
-      const parent = await pool.query(
-        "INSERT INTO parents (phone_number) VALUES ($1) ON CONFLICT (phone_number) DO UPDATE SET phone_number = EXCLUDED.phone_number RETURNING parent_id, phone_number, phone_verified_at, status, created_at",
-        [phoneNumber],
-      );
-      const association = await pool.query(
+      await client.query("BEGIN");
+      const parent = await getOrCreateParentByPhone(client, phoneNumber);
+      const association = await client.query(
         "INSERT INTO school_parents (school_id, parent_id, status) VALUES ($1, $2, 'pending') ON CONFLICT (school_id, parent_id) DO UPDATE SET status = CASE WHEN school_parents.status = 'revoked' THEN 'pending' ELSE school_parents.status END, invited_at = CASE WHEN school_parents.status = 'revoked' THEN now() ELSE school_parents.invited_at END RETURNING school_id, parent_id, status, invited_at, accepted_at, revoked_at",
-        [req.school_id, parent.rows[0].parent_id],
+        [req.school_id, parent.parent_id],
       );
-      await pool.query("COMMIT");
+      await client.query("COMMIT");
       return res
         .status(201)
-        .json({ invitation: association.rows[0], parent: parent.rows[0] });
+        .json({ invitation: association.rows[0], parent });
     } catch (error) {
-      await pool.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => {});
       return next(error);
+    } finally {
+      client.release();
     }
   },
 );
@@ -2627,17 +2654,34 @@ app.post(
 
     if (!requireMaxStringLength(res, "phone_number", phone_number, 20)) return;
 
+    const phoneNumber = normalizePhoneNumber(phone_number);
+    if (!isValidPhoneNumber(phone_number)) {
+      return res
+        .status(400)
+        .json({ message: phoneValidationMessage(phone_number) });
+    }
+
+    const client = await pool.connect();
     try {
-      // Create parent
-      const result = await pool.query(
-        "INSERT INTO parents (phone_number) VALUES ($1) RETURNING parent_id, phone_number, phone_verified_at, status, created_at",
-        [phone_number.trim()],
+      await client.query("BEGIN");
+      await lockParentPhone(client, phoneNumber);
+      const existing = await findParentByCanonicalPhone(client, phoneNumber, true);
+      if (existing.rows.length > 0) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ message: "Phone number already exists" });
+      }
+
+      const result = await client.query(
+        `INSERT INTO parents (phone_number) VALUES ($1) RETURNING ${PARENT_COLUMNS}`,
+        [phoneNumber],
       );
+      await client.query("COMMIT");
 
       return res.status(201).json({
         parent: result.rows[0],
       });
     } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
       // Handle duplicate phone number
       if (error.code === "23505") {
         return res.status(409).json({
@@ -2646,6 +2690,8 @@ app.post(
       }
 
       return next(error);
+    } finally {
+      client.release();
     }
   },
 );

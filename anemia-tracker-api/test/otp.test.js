@@ -87,13 +87,13 @@ function stubPoolQuery(handler) {
 
 function stubActiveParent(parentId = 123) {
   stubPoolQuery((sql) => {
-    if (sql.includes("WHERE phone_number = $1 AND status = 'active'")) {
+    if (sql.includes("SELECT parent_id FROM parents WHERE") && sql.includes("status = 'active'")) {
       return {
         rows: [{ parent_id: parentId }],
       };
     }
 
-    if (sql.includes("WHERE parent_id = $1 AND phone_number = $2 AND status = 'active'")) {
+    if (sql.includes("UPDATE parents SET") && sql.includes("status = 'active'")) {
       return {
         rows: [{ parent_id: parentId }],
       };
@@ -325,13 +325,13 @@ test("OTP state is deleted after five incorrect attempts", async () => {
   process.env.ALLOW_DEV_OTP = "true";
   let revalidationQueryCount = 0;
   stubPoolQuery((sql) => {
-    if (sql.includes("WHERE phone_number = $1 AND status = 'active'")) {
+    if (sql.includes("SELECT parent_id FROM parents WHERE") && sql.includes("status = 'active'")) {
       return {
         rows: [{ parent_id: 456 }],
       };
     }
 
-    if (sql.includes("WHERE parent_id = $1 AND phone_number = $2 AND status = 'active'")) {
+    if (sql.includes("UPDATE parents SET") && sql.includes("status = 'active'")) {
       revalidationQueryCount += 1;
       return {
         rows: [{ parent_id: 456 }],

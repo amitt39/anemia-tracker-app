@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const bcrypt = require("bcrypt");
 const { after, before, test } = require("node:test");
 const jwt = require("jsonwebtoken");
 
@@ -52,6 +53,8 @@ async function insertRow(sql, values) {
 
 async function createFixtures() {
   const suffix = `${Date.now()}-${process.pid}`;
+  const fixturePhone = (offset) => `+91${9}${String(Date.now()).slice(-8)}${offset}`;
+  const fixturePasswordHash = await bcrypt.hash("TestPassword123!", 4);
   const trackedFixtures = {
     classrooms: [],
     students: [],
@@ -62,27 +65,27 @@ async function createFixtures() {
 
   const schoolA = await insertRow(
     "INSERT INTO schools (school_name, email, password_hash) VALUES ($1, $2, $3) RETURNING school_id",
-    [`Test School A ${suffix}`, `school-a-${suffix}@example.test`, "hash"]
+    [`Test School A ${suffix}`, `school-a-${suffix}@example.test`, fixturePasswordHash]
   );
   trackedFixtures.schoolA = schoolA;
   trackedFixtures.schools.push(schoolA.school_id);
 
   const schoolB = await insertRow(
     "INSERT INTO schools (school_name, email, password_hash) VALUES ($1, $2, $3) RETURNING school_id",
-    [`Test School B ${suffix}`, `school-b-${suffix}@example.test`, "hash"]
+    [`Test School B ${suffix}`, `school-b-${suffix}@example.test`, fixturePasswordHash]
   );
   trackedFixtures.schoolB = schoolB;
   trackedFixtures.schools.push(schoolB.school_id);
 
   const teacherA = await insertRow(
     "INSERT INTO teachers (school_id, first_name, last_name, email, password_hash) VALUES ($1, $2, $3, $4, $5) RETURNING teacher_id, email",
-    [schoolA.school_id, "Test", "Teacher", `teacher-a-${suffix}@example.test`, "hash"]
+    [schoolA.school_id, "Test", "Teacher", `teacher-a-${suffix}@example.test`, fixturePasswordHash]
   );
   trackedFixtures.teacherA = teacherA;
 
   const teacherB = await insertRow(
     "INSERT INTO teachers (school_id, first_name, last_name, email, password_hash) VALUES ($1, $2, $3, $4, $5) RETURNING teacher_id, email",
-    [schoolB.school_id, "Other", "Teacher", `teacher-b-${suffix}@example.test`, "hash"]
+    [schoolB.school_id, "Other", "Teacher", `teacher-b-${suffix}@example.test`, fixturePasswordHash]
   );
   trackedFixtures.teacherB = teacherB;
 
@@ -125,25 +128,25 @@ async function createFixtures() {
 
   const parentSameSchool = await insertRow(
     "INSERT INTO parents (phone_number) VALUES ($1) RETURNING parent_id",
-    [`+910000${suffix.slice(-10)}1`]
+    [fixturePhone(1)]
   );
   trackedFixtures.parents.push(parentSameSchool.parent_id);
 
   const parentOtherSchool = await insertRow(
     "INSERT INTO parents (phone_number) VALUES ($1) RETURNING parent_id",
-    [`+910000${suffix.slice(-10)}2`]
+    [fixturePhone(2)]
   );
   trackedFixtures.parents.push(parentOtherSchool.parent_id);
 
   const parentDoseOwner = await insertRow(
     "INSERT INTO parents (phone_number) VALUES ($1) RETURNING parent_id",
-    [`+910000${suffix.slice(-10)}3`]
+    [fixturePhone(3)]
   );
   trackedFixtures.parents.push(parentDoseOwner.parent_id);
 
   const otherParent = await insertRow(
     "INSERT INTO parents (phone_number) VALUES ($1) RETURNING parent_id",
-    [`+910000${suffix.slice(-10)}4`]
+    [fixturePhone(4)]
   );
   trackedFixtures.parents.push(otherParent.parent_id);
 
@@ -319,6 +322,44 @@ test("school profile returns 404 for a nonexistent authenticated school", { skip
   assert.deepEqual(response.body, { message: "Invalid or expired token" });
 });
 
+test("school and teacher login endpoints remain functional", { skip: skipReason }, async () => {
+  const schoolLogin = await request("/schools/login", {
+    method: "POST",
+    body: JSON.stringify({
+      email: ` SCHOOL-A-${fixtures.schoolA.school_id} `,
+      password: "TestPassword123!",
+    }),
+  });
+  assert.equal(schoolLogin.status, 404);
+
+  const schoolRecord = await pool.query(
+    "SELECT email FROM schools WHERE school_id = $1",
+    [fixtures.schoolA.school_id],
+  );
+  const validSchoolLogin = await request("/schools/login", {
+    method: "POST",
+    body: JSON.stringify({
+      email: schoolRecord.rows[0].email.toUpperCase(),
+      password: "TestPassword123!",
+    }),
+  });
+  assert.equal(validSchoolLogin.status, 200);
+  assert.equal(validSchoolLogin.body.school_id, fixtures.schoolA.school_id);
+  assert.match(validSchoolLogin.body.token, /^ey/);
+
+  const teacherLogin = await request("/teachers/login", {
+    method: "POST",
+    body: JSON.stringify({
+      school_id: fixtures.schoolA.school_id,
+      email: fixtures.teacherA.email.toUpperCase(),
+      password: "TestPassword123!",
+    }),
+  });
+  assert.equal(teacherLogin.status, 200);
+  assert.equal(teacherLogin.body.teacher_id, fixtures.teacherA.teacher_id);
+  assert.match(teacherLogin.body.token, /^ey/);
+});
+
 test("school-parent migration preserves verified and pending link semantics", { skip: skipReason }, async () => {
   const association = await pool.query("SELECT status FROM school_parents WHERE school_id = $1 AND parent_id = $2", [fixtures.schoolA.school_id, fixtures.parents[0]]);
   assert.equal(association.rows.length, 1);
@@ -381,6 +422,116 @@ test("school parent invitation is isolated and duplicate-safe", { skip: skipReas
   });
   assert.equal(duplicate.status, 201);
   assert.equal(duplicate.body.invitation.parent_id, response.body.invitation.parent_id);
+});
+
+test("hyphenated and canonical parent phones reuse one account across invitations and student linking", { skip: skipReason }, async () => {
+  const formattedPhone = "+91 98765-43210";
+  const canonicalPhone = "+919876543210";
+  const invitation = await request("/school/parents/invitations", {
+    method: "POST",
+    headers: authHeader({ role: "school", school_id: fixtures.schoolA.school_id }),
+    body: JSON.stringify({ phone_number: formattedPhone }),
+  });
+  assert.equal(invitation.status, 201);
+  assert.equal(invitation.body.parent.phone_number, canonicalPhone);
+  const parentId = invitation.body.parent.parent_id;
+  let studentId;
+  try {
+    const duplicateInvitation = await request("/school/parents/invitations", {
+      method: "POST",
+      headers: authHeader({ role: "school", school_id: fixtures.schoolA.school_id }),
+      body: JSON.stringify({ phone_number: canonicalPhone }),
+    });
+    assert.equal(duplicateInvitation.status, 201);
+    assert.equal(duplicateInvitation.body.parent.parent_id, parentId);
+
+    const createdStudent = await request("/students", {
+      method: "POST",
+      headers: authHeader({ role: "school", school_id: fixtures.schoolA.school_id }),
+      body: JSON.stringify({
+        classroom_id: fixtures.classrooms[0],
+        roll_number: 98,
+        first_name: "Canonical",
+        last_name: "Phone",
+        parent_phone: "+91-98765-43210",
+        relationship: "Guardian",
+      }),
+    });
+    assert.equal(createdStudent.status, 201);
+    assert.equal(createdStudent.body.parent_contact.parent_id, parentId);
+    assert.equal(createdStudent.body.parent_contact.phone_number, canonicalPhone);
+    studentId = createdStudent.body.student.student_id;
+
+    const count = await pool.query(
+      "SELECT COUNT(*)::int AS count FROM parents WHERE regexp_replace(phone_number, '[^0-9+]', '', 'g') = $1",
+      [canonicalPhone],
+    );
+    assert.equal(count.rows[0].count, 1);
+  } finally {
+    if (studentId) {
+      await pool.query("DELETE FROM student_parents WHERE student_id = $1", [studentId]);
+      await pool.query("DELETE FROM students WHERE student_id = $1", [studentId]);
+    }
+    await pool.query("DELETE FROM school_parents WHERE school_id = $1 AND parent_id = $2", [fixtures.schoolA.school_id, parentId]);
+    await pool.query("DELETE FROM parents WHERE parent_id = $1", [parentId]);
+  }
+});
+
+test("direct parent creation canonicalizes phones and rejects logical duplicates", { skip: skipReason }, async () => {
+  const formattedPhone = "+91-87654-32109";
+  const canonicalPhone = "+918765432109";
+  const created = await request("/parents", {
+    method: "POST",
+    headers: authHeader({ role: "school", school_id: fixtures.schoolA.school_id }),
+    body: JSON.stringify({ phone_number: formattedPhone }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.parent.phone_number, canonicalPhone);
+  fixtures.parents.push(created.body.parent.parent_id);
+
+  const duplicate = await request("/parents", {
+    method: "POST",
+    headers: authHeader({ role: "school", school_id: fixtures.schoolA.school_id }),
+    body: JSON.stringify({ phone_number: canonicalPhone }),
+  });
+  assert.equal(duplicate.status, 409);
+});
+
+test("missing-contact placeholders remain stored for admin workflows but cannot use parent OTP", { skip: skipReason }, async () => {
+  const placeholder = "+91-00000-99999";
+  const parent = await insertRow(
+    "INSERT INTO parents (phone_number) VALUES ($1) RETURNING parent_id, phone_verified_at",
+    [placeholder],
+  );
+  let studentId;
+  try {
+    const student = await insertRow(
+      "INSERT INTO students (classroom_id, roll_number, first_name, last_name, parent_contact_unavailable) VALUES ($1, $2, $3, $4, TRUE) RETURNING student_id",
+      [fixtures.classrooms[0], 97, "Missing", "Contact"],
+    );
+    studentId = student.student_id;
+
+    const otpRequest = await request("/parents/login/request-otp", {
+      method: "POST",
+      body: JSON.stringify({ phone_number: placeholder }),
+    });
+    assert.equal(otpRequest.status, 400);
+    assert.equal(parent.phone_verified_at, null);
+
+    const stored = await pool.query(
+      "SELECT phone_number, phone_verified_at FROM parents WHERE parent_id = $1",
+      [parent.parent_id],
+    );
+    assert.deepEqual(stored.rows[0], {
+      phone_number: placeholder,
+      phone_verified_at: null,
+    });
+  } finally {
+    if (studentId) {
+      await pool.query("DELETE FROM students WHERE student_id = $1", [studentId]);
+    }
+    await pool.query("DELETE FROM parents WHERE parent_id = $1", [parent.parent_id]);
+  }
 });
 
 test("parent school invitation routes require the authenticated parent", { skip: skipReason }, async () => {
